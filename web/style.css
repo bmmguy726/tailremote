@@ -138,6 +138,19 @@ body.view-mode {
 #stage.desktopView::-webkit-scrollbar-track,
 #stage.desktopView::-webkit-scrollbar-corner { background: #18181b; }
 #desktopExtent { pointer-events: none; }
+#displayPreviews {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  overflow: clip;
+  pointer-events: none;
+}
+#displayPreviews img, #displayPreviews canvas {
+  position: absolute;
+  object-fit: fill;
+  pointer-events: none;
+}
+#screen.canvas-switching { opacity: 0; }
 #screen {
   position: absolute;
   left: 0;

@@ -1,6 +1,8 @@
 // Only the video moves. The same cached rectangle maps local input to the remote desktop.
 export function createZoom(stage, video) {
   let viewport, frame, baseWidth, baseHeight, savedZoom = null;
+  let pendingSize = null;
+  let layoutChanged = null;
   let scale = 1,
     maxScale = 1,
     dpr = 1,
@@ -72,6 +74,7 @@ export function createZoom(stage, video) {
       savedZoom = null;
     }
     onChange?.();
+    layoutChanged?.();
   }
 
   function center(rect) {
@@ -80,10 +83,13 @@ export function createZoom(stage, video) {
 
   function measure() {
     const next = stage.getBoundingClientRect();
-    if (!next.width || !next.height || !video.videoWidth || !video.videoHeight) {
+    const nextWidth = pendingSize?.width ?? video.videoWidth;
+    const nextHeight = pendingSize?.height ?? video.videoHeight;
+    if (!next.width || !next.height || !nextWidth || !nextHeight) {
       frame = null;
       scale = maxScale = 1;
       onChange?.();
+      layoutChanged?.();
       return;
     }
     let u = 0.5,
@@ -99,8 +105,8 @@ export function createZoom(stage, video) {
       pixelRatio = scale > 1 ? (frame.width / sourceWidth) * dpr : 0;
     } else if (
       savedZoom &&
-      savedZoom.sourceWidth === video.videoWidth &&
-      savedZoom.sourceHeight === video.videoHeight
+      savedZoom.sourceWidth === nextWidth &&
+      savedZoom.sourceHeight === nextHeight
     ) {
       ({ u, v, pixelRatio } = savedZoom);
     } else {
@@ -108,8 +114,8 @@ export function createZoom(stage, video) {
     }
     viewport = next;
     dpr = window.devicePixelRatio;
-    sourceWidth = video.videoWidth;
-    sourceHeight = video.videoHeight;
+    sourceWidth = nextWidth;
+    sourceHeight = nextHeight;
     const fit = Math.min(next.width / sourceWidth, next.height / sourceHeight);
     // Allow generous pinch zoom on phones even in landscape or 1x streams.
     maxScale = Math.max(5, 2 / (fit * dpr));
@@ -234,6 +240,17 @@ export function createZoom(stage, video) {
     set onChange(fn) {
       onChange = fn;
     },
+    set onLayoutChange(fn) {
+      layoutChanged = fn;
+    },
+    setPendingSize(size) {
+      if (size) {
+        frame = null;
+        savedZoom = null;
+      }
+      pendingSize = size;
+      measure();
+    },
   };
   new ResizeObserver(measure).observe(stage);
   video.addEventListener('resize', measure);
@@ -258,6 +275,7 @@ export function createZoom(stage, video) {
 
 export function createDesktopView(stage, video, extent, getHostScale) {
   let viewMode = 'fit';
+  let pendingSize = null, layoutChanged = null;
   let viewport = { left: 0, top: 0, width: 0, height: 0 };
   let imageWidth = 0, imageHeight = 0, imageLeft = 0, imageTop = 0;
   let cachedFrame = null, cachedScrollLeft = 0, cachedScrollTop = 0;
@@ -310,8 +328,8 @@ export function createDesktopView(stage, video, extent, getHostScale) {
     const offsetHeight = stage.offsetHeight;
     const clientWidth = stage.clientWidth;
     const clientHeight = stage.clientHeight;
-    const videoWidth = video.videoWidth;
-    const videoHeight = video.videoHeight;
+    const videoWidth = pendingSize?.width ?? video.videoWidth;
+    const videoHeight = pendingSize?.height ?? video.videoHeight;
     const dpr = currentDpr();
     const width = Math.max(0, bounds.width - scrollbarSize(bounds.width, offsetWidth, clientWidth));
     const height = Math.max(0, bounds.height - scrollbarSize(bounds.height, offsetHeight, clientHeight));
@@ -323,6 +341,7 @@ export function createDesktopView(stage, video, extent, getHostScale) {
       imageTop = 0;
       cachedFrame = null;
       applyLayout(0, 0, 0, 0);
+      layoutChanged?.();
       return;
     }
     const scale = viewMode === 'actual'
@@ -341,6 +360,7 @@ export function createDesktopView(stage, video, extent, getHostScale) {
       height: imageHeight,
     };
     applyLayout(imageWidth, imageHeight, imageLeft, imageTop);
+    layoutChanged?.();
   }
 
   new ResizeObserver(measure).observe(stage);
@@ -377,6 +397,11 @@ export function createDesktopView(stage, video, extent, getHostScale) {
       return cachedFrame;
     },
     get viewMode() { return viewMode; },
+    set onLayoutChange(fn) { layoutChanged = fn; },
+    setPendingSize(size) {
+      pendingSize = size;
+      measure();
+    },
     setViewMode(next) {
       viewMode = next;
       stage.classList.toggle('actualPixels', next === 'actual');

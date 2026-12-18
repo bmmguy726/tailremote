@@ -15,6 +15,7 @@ typedef struct {
     int32_t y;
     int32_t width;
     int32_t height;
+    int32_t transform;
     int32_t refresh_hz;
     float scale;
     bool primary;

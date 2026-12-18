@@ -22,6 +22,13 @@ void tr_host_write_display_json(tr_jb_t *jb, const tr_display_t *d) {
     tr_jb_kv_int(jb, "height", logical_h > 0 ? logical_h : d->height);
     tr_jb_kv_int(jb, "pixelWidth", d->width);
     tr_jb_kv_int(jb, "pixelHeight", d->height);
+    tr_jb_kv_int(jb, "desktopX", d->x);
+    tr_jb_kv_int(jb, "desktopY", d->y);
+    // Odd Wayland transforms rotate the output by a quarter turn.
+    int32_t desktop_w = logical_w > 0 ? logical_w : d->width;
+    int32_t desktop_h = logical_h > 0 ? logical_h : d->height;
+    tr_jb_kv_int(jb, "desktopWidth", d->transform & 1 ? desktop_h : desktop_w);
+    tr_jb_kv_int(jb, "desktopHeight", d->transform & 1 ? desktop_w : desktop_h);
     tr_jb_kv_int(jb, "refreshRate", d->refresh_hz > 0 ? d->refresh_hz : 60);
     tr_jb_kv_bool(jb, "primary", d->primary);
     tr_jb_kv_bool(jb, "isVirtual", d->headless);

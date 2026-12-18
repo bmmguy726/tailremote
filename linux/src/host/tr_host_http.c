@@ -1,5 +1,6 @@
 #include "tr_host_internal.h"
 #include "tr_settings.h"
+#include "tr_proc.h"
 
 #include <arpa/inet.h>
 #include <stdio.h>
@@ -8,6 +9,42 @@
 
 #define TR_AUTH_MAX_FAILS            5
 #define TR_AUTH_WINDOW_MS            60000ULL
+
+static void handle_display_preview(tailhttp_conn_t *conn, const tailhttp_req_t *req) {
+    char id[64];
+    if (!tailhttp_query_param(req, "display", id, sizeof(id))) {
+        tailhttp_send_error(conn, 400, "Missing display", NULL, false);
+        return;
+    }
+    tr_display_t displays[TR_MAX_DISPLAYS];
+    int count = tr_capture_list_displays(displays, TR_MAX_DISPLAYS);
+    const tr_display_t *display = NULL;
+    for (int i = 0; i < count; ++i) {
+        if (strcmp(displays[i].id, id) == 0) { display = &displays[i]; break; }
+    }
+    if (!display) {
+        tailhttp_send_error(conn, 404, "Display unavailable", NULL, false);
+        return;
+    }
+    // grim captures one output via the compositor, independently of the live stream.
+    int largest = display->width > display->height ? display->width : display->height;
+    double scale = display->scale > 0.1f ? display->scale : 1.0;
+    if (largest > 960) scale *= 960.0 / largest;
+    char factor[32];
+    snprintf(factor, sizeof(factor), "%.4f", scale);
+    const char *argv[] = {"grim", "-o", display->id, "-s", factor, "-t", "png", "-l", "3", "-", NULL};
+    char *png = NULL;
+    size_t size = 0;
+    int exit_code = -1;
+    int result = tr_proc_capture(argv, 3000, 4 * 1024 * 1024, false, &png, &size, &exit_code);
+    if (result || exit_code || !png || size < 8 || memcmp(png, "\x89PNG\r\n\x1a\n", 8) != 0) {
+        tailhttp_send_error(conn, 503, "Display preview unavailable", NULL, false);
+    } else {
+        tailhttp_send_bytes(conn, 200, "image/png", png, size,
+                            "Cache-Control: no-store\r\nCross-Origin-Resource-Policy: same-origin\r\n");
+    }
+    free(png);
+}
 
 static bool is_loopback_ip(const char *ip) {
     return ip && (strcmp(ip, "127.0.0.1") == 0 || strcmp(ip, "::1") == 0);
@@ -518,6 +555,11 @@ static void host_handle_request(tr_host_t *host, tailhttp_conn_t *conn,
 
     if (strcmp(req->method, "GET") == 0 && strcmp(req->path, "/api/status") == 0) {
         tr_host_handle_status(host, conn, req, is_direct_req);
+        return;
+    }
+
+    if (strcmp(req->method, "POST") == 0 && strcmp(req->path, "/api/display-preview") == 0) {
+        handle_display_preview(conn, req);
         return;
     }
 

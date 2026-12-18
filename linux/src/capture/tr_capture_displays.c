@@ -64,6 +64,7 @@ int tr_capture_list_displays(tr_display_t *out, int max_out) {
         disp.y = (int32_t)tr_jv_i64(tr_jv_get(m, "y"), 0);
         disp.width = (int32_t)tr_jv_i64(tr_jv_get(m, "width"), 0);
         disp.height = (int32_t)tr_jv_i64(tr_jv_get(m, "height"), 0);
+        disp.transform = (int32_t)tr_jv_i64(tr_jv_get(m, "transform"), 0);
         disp.refresh_hz = (int32_t)lround(tr_jv_num(tr_jv_get(m, "refreshRate"), 0.0));
         disp.scale = (float)tr_jv_num(tr_jv_get(m, "scale"), 1.0);
         disp.primary = tr_jv_bool(tr_jv_get(m, "focused"), false);

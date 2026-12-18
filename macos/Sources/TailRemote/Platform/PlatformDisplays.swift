@@ -1,6 +1,39 @@
 import AppKit
 import ColorSync
+import CoreMedia
+import ScreenCaptureKit
+import VideoToolbox
 import VirtualDisplay
+
+// macOS 13 has ScreenCaptureKit streams but no single-image API. Stop the
+// temporary capture as soon as its first usable frame arrives.
+private final class DisplayPreviewCapture: NSObject, SCStreamOutput, SCStreamDelegate {
+    let frames: AsyncStream<CGImage>
+    private let continuation: AsyncStream<CGImage>.Continuation
+    private var captured = false
+
+    override init() {
+        (frames, continuation) = AsyncStream.makeStream(bufferingPolicy: .bufferingNewest(1))
+        super.init()
+    }
+
+    func finish() { continuation.finish() }
+
+    func stream(_ stream: SCStream, didOutputSampleBuffer sample: CMSampleBuffer, of type: SCStreamOutputType) {
+        guard !captured, type == .screen, sample.isValid,
+              let attachments = CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]],
+              let status = attachments.first?[.status] as? Int,
+              status == SCFrameStatus.complete.rawValue || status == SCFrameStatus.started.rawValue,
+              let buffer = sample.imageBuffer else { return }
+        var image: CGImage?
+        guard VTCreateCGImageFromCVPixelBuffer(buffer, options: nil, imageOut: &image) == noErr, let image else { return }
+        captured = true
+        continuation.yield(image)
+        continuation.finish()
+    }
+
+    func stream(_ stream: SCStream, didStopWithError error: Error) { finish() }
+}
 
 @MainActor
 final class PlatformDisplays {
@@ -265,6 +298,55 @@ final class PlatformDisplays {
         return NSScreen.screens.compactMap(\.platformDisplayID).first { stableID($0) == id }
     }
 
+    // Use a one-shot capture independently of the active WebRTC stream.
+    func preview(_ key: String) async throws -> Data {
+        guard let id = resolve(key), CGPreflightScreenCaptureAccess() else {
+            throw PlatformError("Display preview unavailable.", status: 404)
+        }
+        let bounds = CGDisplayBounds(id)
+        let scale = min(1, 960 / max(1, bounds.width, bounds.height))
+        let width = max(1, Int(bounds.width * scale))
+        let height = max(1, Int(bounds.height * scale))
+        let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+        guard let display = content.displays.first(where: { $0.displayID == id }) else {
+            throw PlatformError("Display unavailable.", status: 404)
+        }
+        let filter = SCContentFilter(display: display, excludingWindows: [])
+        let config = SCStreamConfiguration()
+        config.width = width
+        config.height = height
+        config.showsCursor = false
+        let image: CGImage
+        if #available(macOS 14.0, *) {
+            image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
+        } else {
+            config.pixelFormat = kCVPixelFormatType_32BGRA
+            config.queueDepth = 2
+            config.minimumFrameInterval = CMTime(value: 1, timescale: 1)
+            let output = DisplayPreviewCapture()
+            let stream = SCStream(filter: filter, configuration: config, delegate: output)
+            try stream.addStreamOutput(output, type: .screen, sampleHandlerQueue: DispatchQueue(label: "TailRemote.preview"))
+            defer { try? stream.removeStreamOutput(output, type: .screen) }
+            try await stream.startCapture()
+            let timeout = Task {
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                if !Task.isCancelled { output.finish() }
+            }
+            var iterator = output.frames.makeAsyncIterator()
+            let first = await iterator.next()
+            timeout.cancel()
+            try? await stream.stopCapture()
+            guard let first else {
+                throw PlatformError("Display preview unavailable.", status: 503)
+            }
+            image = first
+        }
+        guard let jpeg = NSBitmapImageRep(cgImage: image).representation(using: .jpeg, properties: [.compressionFactor: 0.7]) else {
+            throw PlatformError("Display preview unavailable.", status: 503)
+        }
+        return jpeg
+    }
+
     func match(_ id: CGDirectDisplayID, width: Int, height: Int, hiDPI: Bool) async throws {
         guard let key = stableID(id), let current = CGDisplayCopyDisplayMode(id) else {
             throw PlatformError("This display is unavailable.", status: 404)
@@ -365,11 +447,14 @@ final class PlatformDisplays {
         let virtual = id == monitor?.displayID
         let name = name ?? NSScreen.screens.first { $0.platformDisplayID == id }?.localizedName
         let swap = PlatformDisplayMode.swapsAxes(display: id, mode: mode)
+        let bounds = CGDisplayBounds(id)
         var info: [String: Any] = [
             "id": key, "name": name ?? (virtual ? "TailRemote Display" : "Display"),
             "width": swap ? mode.height : mode.width, "height": swap ? mode.width : mode.height,
             "pixelWidth": swap ? mode.pixelHeight : mode.pixelWidth,
             "pixelHeight": swap ? mode.pixelWidth : mode.pixelHeight, "refreshRate": mode.refreshRate,
+            "desktopX": bounds.minX, "desktopY": bounds.minY,
+            "desktopWidth": bounds.width, "desktopHeight": bounds.height,
             "primary": id == CGMainDisplayID(), "isVirtual": virtual,
             "canRestore": settings.originalModes?[key].map { !$0.matches(mode) } ?? false,
         ]

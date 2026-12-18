@@ -588,6 +588,11 @@ final class HostController {
             case ("GET", "/api/status"):
                 let sessions = await media.sessionSummaries()
                 response = buildStatusPayload(req, sessions: sessions)
+            case ("POST", "/api/display-preview"):
+                guard let id = req.query["display"] else { throw PlatformError("Missing display.", status: 400) }
+                let jpeg = try await displays.preview(id)
+                return HostResponse(status: 200, type: "image/jpeg", body: jpeg,
+                                    extraHeaders: ["Cross-Origin-Resource-Policy": "same-origin"])
             case ("POST", "/api/wake"):
                 response = try await handleWake(req)
             case ("POST", "/api/update/check"):

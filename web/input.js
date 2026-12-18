@@ -18,7 +18,7 @@ const buttonBits = [1, 4, 2, 8, 16];
 const isMetaCode = (code) => code === 'MetaLeft' || code === 'MetaRight';
 const clamp = (n) => Math.max(0, Math.min(1, n));
 
-export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboard, send, cancelPending, mode, getHost, onBeforePaste, onRemoteClipboardAction }) {
+export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboard, send, cancelPending, mode, getHost, onBeforePaste, onRemoteClipboardAction, navigatePointer, pointerBlocked }) {
   const rawTransmit = send;
   let wireButtons = 0;
   function transmit(event) {
@@ -267,7 +267,23 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
       y = (clientY - frame.top) / Math.max(1, frame.height - 1);
     return { x: clamp(x), y: clamp(y) };
   }
-  function pointer(action, button, flags = 0, detail = 0) {
+  function navigateAbsolute(clientX, clientY, movementX = 0, movementY = 0, edge = false) {
+    const { frame, viewport } = zoom;
+    if (!navigatePointer || !frame || !viewport) return false;
+    let x = (clientX - frame.left) / Math.max(1, frame.width - 1);
+    let y = (clientY - frame.top) / Math.max(1, frame.height - 1);
+    const right = viewport.left + viewport.width;
+    const bottom = viewport.top + viewport.height;
+    // At an exact-fit edge the browser cannot report another in-view pixel.
+    // Outward movement at the final pixel is enough to cross that edge.
+    if (movementX > 0 && clientX >= right - 2 && Math.abs(frame.left + frame.width - right) <= 2) { x = Math.max(x, 1.001); edge = true; }
+    if (movementX < 0 && clientX <= viewport.left + 1 && Math.abs(frame.left - viewport.left) <= 2) { x = Math.min(x, -0.001); edge = true; }
+    if (movementY > 0 && clientY >= bottom - 2 && Math.abs(frame.top + frame.height - bottom) <= 2) { y = Math.max(y, 1.001); edge = true; }
+    if (movementY < 0 && clientY <= viewport.top + 1 && Math.abs(frame.top - viewport.top) <= 2) { y = Math.min(y, -0.001); edge = true; }
+    return navigatePointer({ x, y, clientX, clientY, edge });
+  }
+  function pointer(action, button, flags = 0, detail = 0, force = false) {
+    if (!force && pointerBlocked?.()) return;
     if (action === 'down') {
       const now = performance.now();
       const frame = zoom.frame;
@@ -301,6 +317,7 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
   // Mouse events supply the OS multi-click count. Keep a drag active across the video edges.
   stage.addEventListener('mousedown', (event) => {
     if (event.button === 3 || event.button === 4) event.preventDefault();
+    if (navigateAbsolute(event.clientX, event.clientY)) return;
     const p = pointAt(event.clientX, event.clientY);
     if (!p || !buttonBits[event.button]) return;
     event.preventDefault();
@@ -311,6 +328,7 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
   window.addEventListener('mousemove', (event) => {
     updateHudAvoidance(event.clientX, event.clientY);
     if (!state.buttons && !stage.contains(event.target)) return;
+    if (navigateAbsolute(event.clientX, event.clientY, event.movementX, event.movementY, Boolean(state.buttons))) return;
     const p = pointAt(event.clientX, event.clientY, Boolean(state.buttons));
     if (!p) return;
     state.pos = p;
@@ -566,6 +584,8 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
     state,
     modifiers,
     pointAt,
+    navigateAbsolute,
+    navigatePointer,
     pointer,
     send,
     transmit,
@@ -580,7 +600,7 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
     onRemoteClipboardAction,
   });
 
-  function releaseAll(emitWire = true) {
+  function releaseAll(emitWire = true, preserveGesture = false) {
     cancelPending?.();
     rawTransmit.cancelPending?.();
     cancelSoftKeyboard();
@@ -603,11 +623,11 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
     if (emitWire) {
       const buttonsToRelease = wireButtons | state.buttons;
       for (let button = 0; button < buttonBits.length; button++)
-        if (buttonsToRelease & buttonBits[button]) pointer('up', button);
+        if (buttonsToRelease & buttonBits[button]) pointer('up', button, 0, 0, true);
     }
     state.buttons = 0;
     wireButtons = 0;
-    cancelGesture();
+    if (!preserveGesture) cancelGesture();
   }
   function sendSas() {
     releaseAll();
@@ -675,6 +695,11 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
     },
     syncCursor() {
       renderCursor();
+    },
+    setPointerPosition(position, notify = false) {
+      state.pos = { x: clamp(position.x), y: clamp(position.y) };
+      if (notify) pointer('move', 0, modifiers());
+      else renderCursor();
     },
     mouseButtonDown(button) {
       if (!zoom.frame || !buttonBits[button]) return;

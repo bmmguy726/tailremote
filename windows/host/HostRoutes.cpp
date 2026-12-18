@@ -98,6 +98,71 @@ std::string cachedAppleTouchIconPng() {
     }
     return cached;
 }
+
+// Capture one small still image without starting another capture/encoder pipeline.
+std::string displayPreviewJpeg(const Display& display) {
+    const int w = display.bounds.right - display.bounds.left;
+    const int h = display.bounds.bottom - display.bounds.top;
+    if (w <= 0 || h <= 0) return {};
+    const double scale = std::min(1.0, 960.0 / std::max(w, h));
+    const int width = std::max(1, static_cast<int>(w * scale));
+    const int height = std::max(1, static_cast<int>(h * scale));
+
+    const HRESULT initialized = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    struct ComGuard {
+        bool uninit;
+        ~ComGuard() { if (uninit) CoUninitialize(); }
+    } guard{SUCCEEDED(initialized)};
+    if (FAILED(initialized) && initialized != RPC_E_CHANGED_MODE) return {};
+
+    Microsoft::WRL::ComPtr<IWICImagingFactory> factory;
+    if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory)))) return {};
+
+    HDC screen = GetDC(nullptr);
+    if (!screen) return {};
+    HDC memory = CreateCompatibleDC(screen);
+    HBITMAP bitmap = CreateCompatibleBitmap(screen, width, height);
+    Microsoft::WRL::ComPtr<IWICBitmap> captured;
+    if (memory && bitmap) {
+        HGDIOBJ old = SelectObject(memory, bitmap);
+        if (old && old != HGDI_ERROR) {
+            SetStretchBltMode(memory, HALFTONE);
+            SetBrushOrgEx(memory, 0, 0, nullptr);
+            const BOOL copied = StretchBlt(memory, 0, 0, width, height, screen,
+                                          display.bounds.left, display.bounds.top, w, h, SRCCOPY | CAPTUREBLT);
+            SelectObject(memory, old);
+            if (copied) factory->CreateBitmapFromHBITMAP(bitmap, nullptr, WICBitmapIgnoreAlpha, &captured);
+        }
+    }
+    if (bitmap) DeleteObject(bitmap);
+    if (memory) DeleteDC(memory);
+    ReleaseDC(nullptr, screen);
+    if (!captured) return {};
+
+    Microsoft::WRL::ComPtr<IWICFormatConverter> converter;
+    Microsoft::WRL::ComPtr<IStream> stream;
+    Microsoft::WRL::ComPtr<IWICBitmapEncoder> encoder;
+    Microsoft::WRL::ComPtr<IWICBitmapFrameEncode> frame;
+    WICPixelFormatGUID format = GUID_WICPixelFormat24bppBGR;
+    if (FAILED(factory->CreateFormatConverter(&converter)) ||
+        FAILED(converter->Initialize(captured.Get(), format, WICBitmapDitherTypeNone, nullptr, 0, WICBitmapPaletteTypeCustom)) ||
+        FAILED(CreateStreamOnHGlobal(nullptr, TRUE, &stream)) ||
+        FAILED(factory->CreateEncoder(GUID_ContainerFormatJpeg, nullptr, &encoder)) ||
+        FAILED(encoder->Initialize(stream.Get(), WICBitmapEncoderNoCache)) ||
+        FAILED(encoder->CreateNewFrame(&frame, nullptr)) || FAILED(frame->Initialize(nullptr)) ||
+        FAILED(frame->SetSize(width, height)) || FAILED(frame->SetPixelFormat(&format)) ||
+        FAILED(frame->WriteSource(converter.Get(), nullptr)) || FAILED(frame->Commit()) || FAILED(encoder->Commit())) return {};
+
+    STATSTG stat{};
+    HGLOBAL data = nullptr;
+    if (FAILED(stream->Stat(&stat, STATFLAG_NONAME)) || !stat.cbSize.QuadPart ||
+        FAILED(GetHGlobalFromStream(stream.Get(), &data)) || !data || stat.cbSize.QuadPart > GlobalSize(data)) return {};
+    const auto* bytes = static_cast<const char*>(GlobalLock(data));
+    if (!bytes) return {};
+    std::string jpeg(bytes, static_cast<size_t>(stat.cbSize.QuadPart));
+    GlobalUnlock(data);
+    return jpeg;
+}
 std::string readSmallFile(const std::wstring& path, size_t maxBytes = 512 * 1024) {
     HANDLE f = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                            nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
@@ -227,6 +292,8 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, const bool& test,
             row.set("id", d.id).set("name", d.id)
                .set("width", MulDiv(w, 96, d.dpi)).set("height", MulDiv(h, 96, d.dpi))
                .set("pixelWidth", w).set("pixelHeight", h)
+               .set("desktopX", static_cast<int>(d.bounds.left)).set("desktopY", static_cast<int>(d.bounds.top))
+               .set("desktopWidth", w).set("desktopHeight", h)
                .set("refreshRate", d.refreshRate).set("primary", d.primary).set("isVirtual", false)
                .set("gpu", d.gpu).set("hdr", d.hdr);
         }
@@ -627,6 +694,17 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, const bool& test,
     });
     srv.Get("/api/displays/{id}/modes",displayModeRoute);
     srv.Post("/api/displays/{id}/mode",displayModeRoute);
+    srv.Post("/api/display-preview", [&](const Req& r, Res& res) {
+        const auto id = r.get_param_value("display");
+        const auto list = available();
+        const auto display = std::find_if(list.begin(), list.end(), [&](const auto& d) { return d.id == id; });
+        if (display == list.end()) return replyError(res, "Display unavailable.", 404);
+        auto jpeg = displayPreviewJpeg(*display);
+        if (jpeg.empty()) return replyError(res, "Display preview unavailable.", 503);
+        res.set_content(std::move(jpeg), "image/jpeg");
+        res.set_header("Cache-Control", "no-store");
+        res.set_header("Cross-Origin-Resource-Policy", "same-origin");
+    });
     registerSessionRoutes(srv, isDirect, test, local, available, mutex, net, rtc, transfer,
                           sessions, directCfg, lastSessionError, lastSessionErrorAtMs, idleSince);
     srv.Get("/icon-180.png", [web](const Req&, Res& res){

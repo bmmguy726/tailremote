@@ -16,6 +16,8 @@ export function installTouchInput({
   state,
   modifiers,
   pointAt,
+  navigateAbsolute,
+  navigatePointer,
   pointer,
   send,
   transmit,
@@ -162,9 +164,12 @@ export function installTouchInput({
     const { frame, viewport } = zoom;
     if (!frame || !viewport) return;
     const g = trackpadGain(frame.width, Math.hypot(dx, dy));
+    const x = state.pos.x + (dx * g) / frame.width;
+    const y = state.pos.y + (dy * g) / frame.height;
+    if ((dx || dy) && navigatePointer?.({ x, y, relative: true, dx: dx * g, dy: dy * g })) return;
     state.pos = {
-      x: clamp(state.pos.x + (dx * g) / frame.width),
-      y: clamp(state.pos.y + (dy * g) / frame.height),
+      x: clamp(x),
+      y: clamp(y),
     };
     if (zoom.isZoomed && (dx || dy)) {
       const sx = frame.left + frame.width * state.pos.x;
@@ -229,6 +234,10 @@ export function installTouchInput({
         gesture.target = direct ? pointAt(p.x, p.y) : state.pos;
         if (gesture.target) state.pos = gesture.target;
       } else if (direct) {
+        if (navigateAbsolute?.(p.x, p.y)) {
+          gesture.moved = true;
+          return;
+        }
         const target = pointAt(p.x, p.y);
         if (target) state.pos = target;
         else gesture = null;
@@ -284,6 +293,11 @@ export function installTouchInput({
           zoom.panBy(dx, dy);
         } else {
           if (g.direct) {
+            if (navigateAbsolute?.(p.x, p.y, dx, dy, true)) {
+              g.moved = true;
+              g.last = p;
+              return;
+            }
             if (!g.drag) pointer('down', 0, modifiers());
             g.drag = true;
             state.pos = pointAt(p.x, p.y, true);

@@ -1,6 +1,7 @@
 import { api } from './api.js';
 import { viewerMatchTarget } from './display-mode.js';
 import { installDisplaySwitcher } from './display-switcher.js';
+import { installDisplayCanvas } from './display-canvas.js';
 import { initLanguage, onLanguageChange, t } from './i18n.js';
 import { createZoom, createDesktopView } from './zoom.js';
 import { installInput } from './input.js';
@@ -92,7 +93,7 @@ function startViewer() {
   const stage = $('stage');
   const toolbar = $('toolbar');
   const panel = $('panel');
-  let host, display, prefs, input, panels, transfer, displaySwitcher;
+  let host, display, prefs, input, panels, transfer, displaySwitcher, displayCanvas;
   let hideTimer;
   let viewerHz = 60;
   let selectionGeneration = 0;
@@ -104,6 +105,7 @@ function startViewer() {
   };
   const setDisplay = (next) => {
     display = next;
+    displayCanvas?.setActive(next);
     syncCursorBaked();
     displaySwitcher?.refresh();
   };
@@ -321,6 +323,7 @@ function startViewer() {
   async function load() {
     const generation = beginSelection();
     panels?.closePanel();
+    displayCanvas?.reset();
     stopSession();
     display = null;
     syncCursorBaked();
@@ -372,7 +375,7 @@ function startViewer() {
     }
   }
 
-  async function selectDisplay(next, push, generation = beginSelection(), matchViewer = true) {
+  async function selectDisplay(next, push, generation = beginSelection(), matchViewer = true, canvasPoint = null) {
     if (!isSelectionCurrent(generation)) return;
     await viewerHzReady;
     if (!isSelectionCurrent(generation)) return;
@@ -393,13 +396,23 @@ function startViewer() {
     if (!isSelectionCurrent(generation)) return;
     const prevSession = current;
     const prevCodec = prefs?.codec;
+    const previousDisplay = display;
+    const previousPrefs = prefs;
+    if (previousDisplay && previousDisplay.id !== next.id) {
+      input?.releaseAll(true, Boolean(canvasPoint));
+      displayCanvas?.begin(previousDisplay, next, generation, canvasPoint);
+    }
     display = next;
+    displayCanvas?.setActive(next, generation);
     syncCursorBaked();
     let saved = {};
     try {
       const parsed = JSON.parse(localStorage.getItem(prefKey()) || '{}');
       if (parsed && typeof parsed === 'object') saved = parsed;
     } catch {}
+    // Moving the pointer through the desktop keeps the current stream's
+    // settings, so a neighboring monitor does not renegotiate the connection.
+    if (canvasPoint && previousPrefs) saved = previousPrefs;
     prefs = Object.fromEntries(Object.entries(DEFAULTS).map(([key, value]) => [key, saved[key] ?? value]));
     if (saved.dataSaver === undefined) {
       const oldBitrate = String(saved.maxBitrate ?? '');
@@ -458,11 +471,13 @@ function startViewer() {
         claimTab(display.id);
         prevSession.applyAudio?.();
         prevSession.sendRaw?.('request-keyframe');
+        displayCanvas?.switched(generation);
         return;
       } catch {
         if (!isSelectionCurrent(generation)) return;
       }
     }
+    displayCanvas?.waitForReconnect(generation);
     stopSession();
     await connect();
   }
@@ -487,6 +502,7 @@ function startViewer() {
             panels?.closePanel();
             stopSession();
             display = null;
+            displayCanvas?.reset();
             syncCursorBaked();
             displaySwitcher?.refresh();
             prefs = null;
@@ -526,6 +542,7 @@ function startViewer() {
     refreshSound,
     scheduleHide,
     onFirstFrame: () => {
+      displayCanvas?.firstFrame();
       if (!hasPlayedFirstFrame) {
         hasPlayedFirstFrame = true;
         initialHideUntil = performance.now() + 2800;
@@ -596,6 +613,17 @@ function startViewer() {
   const zoom = touchViewer ? createZoom(stage, video) : createDesktopView(stage, video, $('desktopExtent'), () => (
     display && display.width > 0 ? display.pixelWidth / display.width : 1
   ));
+  displayCanvas = installDisplayCanvas({
+    stage,
+    layer: $('displayPreviews'),
+    video,
+    zoom,
+    getHost,
+    getDisplay,
+    canNavigate: () => current?.pc?.connectionState === 'connected' && $('connection').hidden && !panel.open && !stage.classList.contains('drag-active'),
+    onSelect: (next, position) => selectDisplay(next, true, beginSelection(), false, position),
+    onPosition: (position, notify) => input?.setPointerPosition(position, notify),
+  });
   transfer = installTransfer({
     stage,
     zoom,
@@ -612,6 +640,8 @@ function startViewer() {
     softKeyboard: $('softKeyboard'),
     mode: () => prefs?.touch || 'trackpad',
     getHost,
+    navigatePointer: (point) => displayCanvas.navigate(point),
+    pointerBlocked: () => displayCanvas.switching,
     send: (data) => current?.sendInput(data) ?? false,
     cancelPending: () => current?.sendInput.cancelPending?.(),
     onBeforePaste: transfer.syncClipboardBeforePaste,
@@ -627,6 +657,7 @@ function startViewer() {
     getHost,
     setHost: (next) => {
       host = next;
+      displayCanvas.refresh();
       displaySwitcher?.refresh();
     },
     getDisplay,
@@ -679,6 +710,7 @@ function startViewer() {
   window.addEventListener('popstate', load);
   window.addEventListener('pagehide', () => {
     beginSelection();
+    displayCanvas.reset();
     retireOnPageHide();
   });
   window.addEventListener('pageshow', (event) => {
