@@ -52,7 +52,7 @@ test('partially stacked monitors choose the screen alongside the pointer', () =>
   assert.equal(crossingTarget(candidates, main, frame, { x: 1.01, y: 0.8, relative: true }).display.id, 'bottom');
 });
 
-test('inactive displays load once, the last live frame is retained, and switching waits for a new video frame', async () => {
+test('inactive displays load once, the last live frame is retained, and switching waits for a new video frame', { timeout: 3000 }, async () => {
   const originalFetch = globalThis.fetch;
   const originalDocument = globalThis.document;
   const calls = [];
@@ -61,9 +61,17 @@ test('inactive displays load once, the last live frame is retained, and switchin
   let copies = 0;
   let frameCallback;
   let current = main;
+  let previewsLoaded;
+  const previewsReady = new Promise((resolve) => { previewsLoaded = resolve; });
   const classes = new Set();
   const stage = { scrollLeft: 0, scrollTop: 0, addEventListener() {} };
-  const layer = { style: {}, append(element) { children.push(element); } };
+  const layer = {
+    style: {},
+    append(element) {
+      children.push(element);
+      if (children.length === 2) previewsLoaded();
+    },
+  };
   const zoom = {
     frame: { left: 0, top: 0, width: 640, height: 360 },
     viewport: { left: 0, top: 0, width: 800, height: 360 },
@@ -86,7 +94,10 @@ test('inactive displays load once, the last live frame is retained, and switchin
   };
   globalThis.fetch = async (url, options) => {
     calls.push([new URL(url, 'https://host').searchParams.get('display'), options.method]);
-    return new Response(new Blob(['preview'], { type: 'image/png' }), { headers: { 'content-type': 'image/png' } });
+    return {
+      ok: true, headers: new Headers({ 'content-type': 'image/png' }),
+      blob: async () => new Blob(['preview'], { type: 'image/png' }),
+    };
   };
   const canvas = installDisplayCanvas({
     stage, layer, video, zoom,
@@ -104,7 +115,7 @@ test('inactive displays load once, the last live frame is retained, and switchin
     canvas.setActive(main);
     assert.equal(calls.length, 0);
     canvas.firstFrame();
-    await new Promise((resolve) => setImmediate(resolve));
+    await previewsReady;
     assert.deepEqual(calls, [['right', 'POST'], ['upper', 'POST']]);
     assert.equal(children.length, 2);
     canvas.refresh();
