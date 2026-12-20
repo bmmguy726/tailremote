@@ -417,7 +417,11 @@ tr_capture_t *tr_capture_create(const char *display_id, int target_fps,
     atomic_init(&cap->settle_req, false);
     atomic_init(&cap->show_cursor, false);
     atomic_init(&cap->cursor_dirty, false);
-    atomic_init(&cap->dmabuf_disabled, false);
+    // Some compositor/VA-API combinations (notably Intel i965) return
+    // black frames after successful DMA-BUF import. Allow the host to opt
+    // into the existing shared-memory capture path for every session.
+    const char *force_shm = getenv("TAILREMOTE_FORCE_SHM");
+    atomic_init(&cap->dmabuf_disabled, force_shm && strcmp(force_shm, "1") == 0);
     return cap;
 }
 
