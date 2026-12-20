@@ -198,6 +198,10 @@ if(BUILD_TESTING)
   add_executable(test_transfer_pacer tests/test_transfer_pacer.c)
   add_test(NAME test_transfer_pacer COMMAND test_transfer_pacer)
 
+  add_executable(test_rgb_nv12 tests/test_rgb_nv12.c)
+  target_compile_options(test_rgb_nv12 PRIVATE -Wall -Wextra -Werror)
+  add_test(NAME test_rgb_nv12 COMMAND test_rgb_nv12)
+
   add_executable(test_capture_fit tests/test_capture_fit.c)
   target_compile_definitions(test_capture_fit PRIVATE _GNU_SOURCE)
   target_compile_options(test_capture_fit PRIVATE -Wall -Wextra -Werror)
