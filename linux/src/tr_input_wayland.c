@@ -1,4 +1,60 @@
 #include "tr_input_wayland_internal.h"
+#ifdef TAILREMOTE_HAS_X11
+#include <X11/extensions/XTest.h>
+
+static unsigned x11_button(uint32_t index) {
+    static const unsigned buttons[] = {1, 2, 3, 8, 9};
+    return buttons[index];
+}
+
+static void x11_move_locked(tr_input_t *in, double nx, double ny) {
+    uint32_t now = tr_input_now_ms();
+    if (now - in->x11_geometry_at >= 1000) {
+        if (!tr_x11_find_display(in->x11, in->target_output_name, &in->x11_output)) return;
+        in->x11_geometry_at = now;
+    }
+    tr_display_t *d = &in->x11_output;
+    if (d->width <= 0 || d->height <= 0) return;
+    if (!isfinite(nx)) nx = 0.0;
+    if (!isfinite(ny)) ny = 0.0;
+    nx = fmin(1.0, fmax(0.0, nx));
+    ny = fmin(1.0, fmax(0.0, ny));
+    XTestFakeMotionEvent(in->x11, DefaultScreen(in->x11),
+                         d->x + (int)lround(nx * (d->width - 1)),
+                         d->y + (int)lround(ny * (d->height - 1)), CurrentTime);
+    XFlush(in->x11);
+}
+
+static void x11_scroll_axis(Display *dpy, double *remainder, double delta,
+                           unsigned negative, unsigned positive) {
+    *remainder += delta;
+    // Web wheel deltas are CSS pixels. Accumulate small trackpad movements.
+    int steps = (int)(*remainder / 40.0);
+    *remainder -= steps * 40.0;
+    unsigned button = steps < 0 ? negative : positive;
+    for (int i = 0; i < abs(steps); i++) {
+        XTestFakeButtonEvent(dpy, button, True, CurrentTime);
+        XTestFakeButtonEvent(dpy, button, False, CurrentTime);
+    }
+}
+
+static void x11_release_locked(tr_input_t *in) {
+    for (unsigned i = 0; i < 5; i++)
+        if (in->held_buttons & (1u << i))
+            XTestFakeButtonEvent(in->x11, x11_button(i), False, CurrentTime);
+    in->held_buttons = 0;
+    for (unsigned key = 1; key < 248; key++)
+        if (tr_input_key_bitset_get(in->pressed_keys, key))
+            XTestFakeKeyEvent(in->x11, key + 8, False, CurrentTime);
+    memset(in->pressed_keys, 0, sizeof(in->pressed_keys));
+    if (in->magnify_synth_ctrl)
+        XTestFakeKeyEvent(in->x11, TR_KEY_LEFTCTRL + 8, False, CurrentTime);
+    in->magnify_synth_ctrl = false;
+    in->magnify_active = false;
+    in->x11_scroll_x = in->x11_scroll_y = 0;
+    XFlush(in->x11);
+}
+#endif
 /* Linux evdev mouse button codes (<linux/input-event-codes.h>) */
 enum {
     TR_BTN_LEFT   = 0x110,
@@ -400,6 +456,21 @@ tr_input_t *tr_input_create_for_display(const char *display_id) {
         return NULL;
     }
 
+#ifdef TAILREMOTE_HAS_X11
+    if (tr_x11_active()) {
+        in->x11 = tr_x11_open();
+        int event, error, major, minor;
+        if (in->x11 && XTestQueryExtension(in->x11, &event, &error, &major, &minor) &&
+            tr_x11_find_display(in->x11, display_id, &in->x11_output)) {
+            in->x11_geometry_at = tr_input_now_ms();
+            return in;
+        }
+        if (in->x11) XCloseDisplay(in->x11);
+        pthread_mutex_destroy(&in->lock);
+        free(in);
+        return NULL;
+    }
+#endif
     in->display = wl_display_connect(NULL);
     if (!in->display) {
         pthread_mutex_destroy(&in->lock);
@@ -463,6 +534,12 @@ void tr_input_set_output(tr_input_t *in, const char *display_id) {
     } else {
         in->target_output_name[0] = '\0';
     }
+#ifdef TAILREMOTE_HAS_X11
+    if (in->x11) {
+        tr_x11_find_display(in->x11, display_id, &in->x11_output);
+        in->x11_geometry_at = tr_input_now_ms();
+    }
+#endif
     if (in->display) {
         tr_input_sync_events_locked(in, true, false);
         in->outputs_dirty = false;
@@ -479,6 +556,15 @@ void tr_input_destroy(tr_input_t *in) {
     tr_input_release_all(in);
 
     pthread_mutex_lock(&in->lock);
+#ifdef TAILREMOTE_HAS_X11
+    if (in->x11) {
+        XCloseDisplay(in->x11);
+        pthread_mutex_unlock(&in->lock);
+        pthread_mutex_destroy(&in->lock);
+        free(in);
+        return;
+    }
+#endif
     if (in->idle_inhibitor) {
         zwp_idle_inhibitor_v1_destroy(in->idle_inhibitor);
         in->idle_inhibitor = NULL;
@@ -561,6 +647,13 @@ void tr_input_mouse_move(tr_input_t *in, double norm_x, double norm_y) {
     const uint32_t y = (uint32_t)(norm_y * 65535.0 + 0.5);
 
     pthread_mutex_lock(&in->lock);
+#ifdef TAILREMOTE_HAS_X11
+    if (in->x11) {
+        x11_move_locked(in, norm_x, norm_y);
+        pthread_mutex_unlock(&in->lock);
+        return;
+    }
+#endif
     tr_input_sync_events_locked(in, false, false);
     if (in->vptr && in->display) {
         zwlr_virtual_pointer_v1_motion_absolute(in->vptr, tr_input_now_ms(), x, y, 65535u, 65535u);
@@ -581,6 +674,17 @@ void tr_input_mouse_button(tr_input_t *in, uint32_t button_index, bool down) {
     }
 
     pthread_mutex_lock(&in->lock);
+#ifdef TAILREMOTE_HAS_X11
+    if (in->x11) {
+        const uint32_t bit = 1u << button_index;
+        if (down) in->held_buttons |= bit;
+        else in->held_buttons &= ~bit;
+        XTestFakeButtonEvent(in->x11, x11_button(button_index), down, CurrentTime);
+        XFlush(in->x11);
+        pthread_mutex_unlock(&in->lock);
+        return;
+    }
+#endif
     tr_input_sync_events_locked(in, false, false);
     if (in->vptr && in->display) {
         const uint32_t bit = 1u << button_index;
@@ -617,6 +721,15 @@ void tr_input_mouse_wheel(tr_input_t *in, double dx, double dy) {
     if (dy >  10000.0) dy =  10000.0;
 
     pthread_mutex_lock(&in->lock);
+#ifdef TAILREMOTE_HAS_X11
+    if (in->x11) {
+        x11_scroll_axis(in->x11, &in->x11_scroll_x, dx, 6, 7);
+        x11_scroll_axis(in->x11, &in->x11_scroll_y, dy, 4, 5);
+        XFlush(in->x11);
+        pthread_mutex_unlock(&in->lock);
+        return;
+    }
+#endif
     tr_input_sync_events_locked(in, false, false);
     if (in->vptr && in->display) {
         const uint32_t ts = tr_input_now_ms();
@@ -644,6 +757,28 @@ void tr_input_magnify(tr_input_t *in, tr_magnify_phase_t phase,
     }
 
     pthread_mutex_lock(&in->lock);
+#ifdef TAILREMOTE_HAS_X11
+    if (in->x11) {
+        if (phase == TR_MAGNIFY_END) {
+            if (in->magnify_synth_ctrl)
+                XTestFakeKeyEvent(in->x11, TR_KEY_LEFTCTRL + 8, False, CurrentTime);
+            in->magnify_synth_ctrl = false;
+        } else {
+            if (has_pos) x11_move_locked(in, norm_x, norm_y);
+            if (!in->magnify_synth_ctrl &&
+                !tr_input_key_bitset_get(in->pressed_keys, TR_KEY_LEFTCTRL) &&
+                !tr_input_key_bitset_get(in->pressed_keys, TR_KEY_RIGHTCTRL)) {
+                XTestFakeKeyEvent(in->x11, TR_KEY_LEFTCTRL + 8, True, CurrentTime);
+                in->magnify_synth_ctrl = true;
+            }
+            if (isfinite(amount))
+                x11_scroll_axis(in->x11, &in->x11_scroll_y, -fmin(4.0, fmax(-4.0, amount)) * 100.0, 4, 5);
+        }
+        XFlush(in->x11);
+        pthread_mutex_unlock(&in->lock);
+        return;
+    }
+#endif
     tr_input_sync_events_locked(in, false, false);
     bool need_flush = false;
 
@@ -695,6 +830,13 @@ void tr_input_release_all(tr_input_t *in) {
     }
 
     pthread_mutex_lock(&in->lock);
+#ifdef TAILREMOTE_HAS_X11
+    if (in->x11) {
+        x11_release_locked(in);
+        pthread_mutex_unlock(&in->lock);
+        return;
+    }
+#endif
     if (in->display) {
         const uint32_t ts = tr_input_now_ms();
         bool need_flush = false;

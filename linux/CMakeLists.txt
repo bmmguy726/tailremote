@@ -17,6 +17,7 @@ pkg_check_modules(WAYLAND_PROTOCOLS REQUIRED wayland-protocols)
 pkg_get_variable(WAYLAND_PROTOCOLS_DIR wayland-protocols pkgdatadir)
 find_program(WAYLAND_SCANNER wayland-scanner REQUIRED)
 pkg_check_modules(PIPEWIRE QUIET IMPORTED_TARGET libpipewire-0.3)
+pkg_check_modules(X11_CAPTURE QUIET IMPORTED_TARGET x11 xext xrandr xtst xfixes libpng)
 
 set(TR_WL_GENERATED_HDRS "")
 set(TR_WL_GENERATED_SRCS "")
@@ -191,6 +192,12 @@ target_link_libraries(tailremote PRIVATE
 if(PIPEWIRE_FOUND)
   target_compile_definitions(tailremote PRIVATE TAILREMOTE_HAS_PIPEWIRE=1)
   target_link_libraries(tailremote PRIVATE PkgConfig::PIPEWIRE)
+endif()
+
+if(X11_CAPTURE_FOUND)
+  target_sources(tailremote PRIVATE src/capture/tr_x11.c)
+  target_compile_definitions(tailremote PRIVATE TAILREMOTE_HAS_X11=1)
+  target_link_libraries(tailremote PRIVATE PkgConfig::X11_CAPTURE)
 endif()
 
 include(CTest)

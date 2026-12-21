@@ -1,5 +1,8 @@
 #include "tr_input_keymap.h"
 #include "tr_input_wayland_internal.h"
+#ifdef TAILREMOTE_HAS_X11
+#include <X11/extensions/XTest.h>
+#endif
 
 bool tr_input_key_bitset_get(const uint64_t bits[4], uint32_t keycode) {
     if (keycode >= 256) {
@@ -375,6 +378,37 @@ void tr_input_key(tr_input_t *in, const char *dom_code, bool down, uint8_t mods)
     }
 
     pthread_mutex_lock(&in->lock);
+#ifdef TAILREMOTE_HAS_X11
+    if (in->x11) {
+        if (keycode < 248) {
+            if (down && keycode == TR_KEY_LEFTCTRL && in->magnify_synth_ctrl)
+                in->magnify_synth_ctrl = false;
+            const uint32_t depressed = compute_mods_depressed(in, 0, keycode, down);
+            static const struct { uint8_t hint; uint32_t mask; uint32_t key; } modifiers[] = {
+                {TR_MOD_SHIFT, TR_XKB_MOD_SHIFT, TR_KEY_LEFTSHIFT},
+                {TR_MOD_CTRL, TR_XKB_MOD_CTRL, TR_KEY_LEFTCTRL},
+                {TR_MOD_ALT, TR_XKB_MOD_MOD1, TR_KEY_LEFTALT},
+                {TR_MOD_META, TR_XKB_MOD_MOD4, TR_KEY_LEFTMETA},
+            };
+            bool synthesized[4] = {false};
+            if (!is_modifier_keycode(keycode) && down) {
+                for (unsigned i = 0; i < 4; i++) {
+                    if ((mods & modifiers[i].hint) && !(depressed & modifiers[i].mask)) {
+                        XTestFakeKeyEvent(in->x11, modifiers[i].key + 8, True, CurrentTime);
+                        synthesized[i] = true;
+                    }
+                }
+            }
+            XTestFakeKeyEvent(in->x11, keycode + 8, down, CurrentTime);
+            tr_input_key_bitset_set(in->pressed_keys, keycode, down);
+            for (unsigned i = 0; i < 4; i++)
+                if (synthesized[i]) XTestFakeKeyEvent(in->x11, modifiers[i].key + 8, False, CurrentTime);
+            XFlush(in->x11);
+        }
+        pthread_mutex_unlock(&in->lock);
+        return;
+    }
+#endif
     tr_input_sync_events_locked(in, false, true);
     if (in->vkbd && in->display) {
         const uint32_t ts = tr_input_now_ms();

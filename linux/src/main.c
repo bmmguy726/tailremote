@@ -7,6 +7,7 @@
 #include "tr_settings.h"
 #include "tr_tailscale.h"
 #include "util/tr_hypr.h"
+#include "capture/tr_x11.h"
 
 #include <arpa/inet.h>
 #include <dlfcn.h>
@@ -314,7 +315,7 @@ static const char *detect_platform_tag(const tr_jv_t *status_root) {
     if (tr_hypr_detect()) {
         return "linux/hyprland";
     }
-    return "linux/wayland";
+    return tr_x11_active() ? "linux/x11" : "linux/wayland";
 }
 
 static int cmd_status(int argc, char **argv) {

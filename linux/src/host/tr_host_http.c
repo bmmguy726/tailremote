@@ -1,5 +1,6 @@
 #include "tr_host_internal.h"
 #include "tr_settings.h"
+#include "capture/tr_x11.h"
 #include "tr_proc.h"
 #include "tr_tailscale_proxy_peer.h"
 
@@ -27,6 +28,19 @@ static void handle_display_preview(tailhttp_conn_t *conn, const tailhttp_req_t *
         tailhttp_send_error(conn, 404, "Display unavailable", NULL, false);
         return;
     }
+#ifdef TAILREMOTE_HAS_X11
+    if (tr_x11_active()) {
+        char *png = NULL;
+        size_t size = 0;
+        if (tr_x11_preview(id, &png, &size) == 0)
+            tailhttp_send_bytes(conn, 200, "image/png", png, size,
+                                "Cache-Control: no-store\r\nCross-Origin-Resource-Policy: same-origin\r\n");
+        else
+            tailhttp_send_error(conn, 503, "Display preview unavailable", NULL, false);
+        free(png);
+        return;
+    }
+#endif
     // grim captures one output via the compositor, independently of the live stream.
     int largest = display->width > display->height ? display->width : display->height;
     double scale = display->scale > 0.1f ? display->scale : 1.0;

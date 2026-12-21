@@ -3,6 +3,7 @@
 #endif
 
 #include "tr_capture_internal.h"
+#include "tr_x11.h"
 #include "tr_json.h"
 #include "util/tr_hypr.h"
 
@@ -21,6 +22,9 @@ static int run_hyprctl(const char *const argv[], char **out_buf, size_t *out_len
 }
 
 int tr_capture_list_displays(tr_display_t *out, int max_out) {
+#ifdef TAILREMOTE_HAS_X11
+    if (tr_x11_active()) return tr_x11_list_displays(out, max_out);
+#endif
     if (!out || max_out <= 0) {
         return -1;
     }
@@ -89,6 +93,7 @@ int tr_capture_list_displays(tr_display_t *out, int max_out) {
 int tr_capture_ensure_headless(int width, int height, int fps, float scale,
                                char *out_name, size_t out_cap, bool *out_created) {
     if (out_created) *out_created = false;
+    if (tr_x11_active()) return -1;
     if (width <= 0)  width = 1920;
     if (height <= 0) height = 1080;
     if (fps <= 0)    fps = 60;
@@ -200,6 +205,7 @@ static bool json_has_dpms_off(const char *json, size_t json_len) {
 }
 
 void tr_capture_wake_dpms(void) {
+    if (tr_x11_active()) return;
     const char *argv_mon[] = {"hyprctl", "-j", "monitors", NULL};
     char *json = NULL;
     size_t json_len = 0;

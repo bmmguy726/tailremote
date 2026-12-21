@@ -1,4 +1,5 @@
 #include "tr_input.h"
+#include "capture/tr_x11.h"
 #include "tr_proc.h"
 
 #include <errno.h>
@@ -126,7 +127,10 @@ int tr_clipboard_read(char *mime_out, size_t mime_cap, uint8_t **data_out, size_
     *len_out = 0;
 
     /* Probe advertised MIME types first */
-    const char *list_argv[] = { "wl-paste", "--list-types", NULL };
+    const bool x11 = tr_x11_active();
+    const char *wl_list[] = { "wl-paste", "--list-types", NULL };
+    const char *x11_list[] = { "xclip", "-selection", "clipboard", "-out", "-target", "TARGETS", NULL };
+    const char *const *list_argv = x11 ? x11_list : wl_list;
     uint8_t *types_buf = NULL;
     size_t types_len = 0;
     const char *chosen_mime = NULL;
@@ -167,7 +171,11 @@ int tr_clipboard_read(char *mime_out, size_t mime_cap, uint8_t **data_out, size_
     const bool is_text = (strncmp(mime_copy, "text/", 5) == 0) ||
                          (strcmp(mime_copy, "UTF8_STRING") == 0);
     int rc = -1;
-    if (is_text) {
+    if (x11) {
+        const char *argv[] = { "xclip", "-selection", "clipboard", "-out", "-target",
+                               is_text ? "UTF8_STRING" : mime_copy, NULL };
+        rc = run_capture_stdout(argv, TR_CLIP_TIMEOUT_MS, TR_CLIP_MAX_BYTES, data_out, len_out);
+    } else if (is_text) {
         const char *argv[] = { "wl-paste", "--no-newline", "--type", mime_copy, NULL };
         rc = run_capture_stdout(argv, TR_CLIP_TIMEOUT_MS, TR_CLIP_MAX_BYTES, data_out, len_out);
         if (rc != 0) {
@@ -215,6 +223,7 @@ int tr_clipboard_write(const char *mime, const uint8_t *data, size_t len) {
     set_cloexec(pipefd[0]);
     set_cloexec(pipefd[1]);
 
+    const bool x11 = tr_x11_active();
     pid_t pid = fork();
     if (pid < 0) {
         close(pipefd[0]);
@@ -237,7 +246,10 @@ int tr_clipboard_write(const char *mime, const uint8_t *data, size_t len) {
         close(pipefd[1]);
         tr_proc_close_fds_from(3);
 
-        char *argv[] = { "wl-copy", "--type", mime_buf, NULL };
+        char *wl_argv[] = { "wl-copy", "--type", mime_buf, NULL };
+        char *x11_argv[] = { "xclip", "-selection", "clipboard", "-in", "-target",
+                             strncmp(mime_buf, "text/", 5) == 0 ? "UTF8_STRING" : mime_buf, NULL };
+        char **argv = x11 ? x11_argv : wl_argv;
         execvp(argv[0], argv);
         _exit(127);
     }

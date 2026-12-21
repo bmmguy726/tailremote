@@ -1,4 +1,5 @@
 #include "tr_host_internal.h"
+#include "capture/tr_x11.h"
 #include "tr_settings.h"
 #include "wol/tr_wol.h"
 
@@ -82,9 +83,9 @@ static char *build_status_json(tr_host_t *host, const tailhttp_req_t *req, bool 
     tr_jb_kv_str(&jb, "networkError", host->ts.error);
     tr_jb_kv_bool(&jb, "launchAtLogin", false);
     tr_jb_kv_bool(&jb, "remoteUnlock", false);
-    tr_jb_kv_bool(&jb, "displayModes", true);
-    tr_jb_kv_bool(&jb, "virtualDisplays", true);
-    tr_jb_kv_bool(&jb, "virtualDisplayDriverInstalled", true);
+    tr_jb_kv_bool(&jb, "displayModes", !tr_x11_active());
+    tr_jb_kv_bool(&jb, "virtualDisplays", !tr_x11_active());
+    tr_jb_kv_bool(&jb, "virtualDisplayDriverInstalled", !tr_x11_active());
 
     tr_jb_kv_arr_begin(&jb, "sessions");
     for (int i = 0; i < TR_MAX_SESSIONS; ++i) {

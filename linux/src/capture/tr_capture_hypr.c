@@ -3,6 +3,7 @@
 #endif
 
 #include "tr_capture_internal.h"
+#include "tr_x11.h"
 #include "wlr-screencopy-unstable-v1-client-protocol.h"
 
 #include <errno.h>
@@ -120,6 +121,9 @@ static void stop_encode_worker(tr_capture_t *cap) {
 
 static void *capture_thread_main(void *arg) {
     tr_capture_t *cap = (tr_capture_t *)arg;
+#ifdef TAILREMOTE_HAS_X11
+    if (tr_x11_active()) return tr_x11_capture_thread(cap);
+#endif
 
     if (!tr_capture_open_wayland(cap)) {
         atomic_store(&cap->active, false);
