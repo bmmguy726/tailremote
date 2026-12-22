@@ -245,7 +245,7 @@ bool respond(SOCKET s, Response& res, bool head, bool close) {
     }
     if (!hasCacheControl) res.set_header("Cache-Control", "no-store");
     res.set_header("X-Content-Type-Options", "nosniff");
-    res.set_header("X-Frame-Options", "DENY");
+    if (!res.headers.contains("Content-Security-Policy")) res.set_header("X-Frame-Options", "DENY");
     res.set_header("Content-Length", std::to_string(res.provider ? res.fileSize : res.body.size()));
     if (close) res.set_header("Connection", "close");
     std::string out = "HTTP/1.1 " + std::to_string(res.status) + " \r\n";

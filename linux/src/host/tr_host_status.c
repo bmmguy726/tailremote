@@ -47,6 +47,8 @@ static char *build_status_json(tr_host_t *host, const tailhttp_req_t *req, bool 
 
     bool local = tr_host_is_local_request(host, req, is_direct_req);
     bool hevc = tr_encoder_supports_hevc();
+    char caller[64];
+    tr_host_get_caller_ip(host, req, is_direct_req, caller, sizeof(caller));
 
     tr_jb_t jb;
     tr_jb_init(&jb, 2048);
@@ -58,6 +60,20 @@ static char *build_status_json(tr_host_t *host, const tailhttp_req_t *req, bool 
     tr_jb_kv_str(&jb, "deviceType", host->device_type ? host->device_type : "desktop");
     tr_jb_kv_str(&jb, "language", "en");
     tr_jb_kv_str(&jb, "url", host->url);
+    if (!is_direct_req) {
+        tr_jb_kv_arr_begin(&jb, "workspacePeers");
+        for (size_t i = 0; i < host->ts.peer_count; ++i) {
+            const tr_ts_peer_t *peer = &host->ts.peers[i];
+            if (!peer->online || !peer->dns[0] ||
+                (caller[0] && (strcmp(caller, peer->ipv4) == 0 || strcmp(caller, peer->ipv6) == 0)) ||
+                (strcmp(peer->os, "linux") && strcmp(peer->os, "windows") && strcasecmp(peer->os, "macOS")))
+                continue;
+            char url[300];
+            snprintf(url, sizeof(url), "https://%s:7443", peer->dns);
+            tr_jb_str(&jb, url);
+        }
+        tr_jb_arr_end(&jb);
+    }
     tr_jb_kv_bool(&jb, "screenRecording", disp_count > 0);
     tr_jb_kv_bool(&jb, "accessibility", true);
 
@@ -66,7 +82,9 @@ static char *build_status_json(tr_host_t *host, const tailhttp_req_t *req, bool 
     tr_jb_str(&jb, "H264");
     tr_jb_arr_end(&jb);
 
-    tr_jb_kv_bool(&jb, "sameDevice", local && !host->cfg.allow_local_offer);
+    bool ownTailnet = !is_direct_req && caller[0] &&
+                      (strcmp(caller, host->ts.ipv4) == 0 || strcmp(caller, host->ts.ipv6) == 0);
+    tr_jb_kv_bool(&jb, "sameDevice", (local || ownTailnet) && !host->cfg.allow_local_offer);
     tr_jb_kv_bool(&jb, "localSettings", local);
 
     tr_jb_kv_arr_begin(&jb, "displays");
@@ -275,7 +293,14 @@ void tr_host_handle_index_html(tr_host_t *host, tailhttp_conn_t *conn, const tai
         "Content-Security-Policy: frame-ancestors 'none'\r\n";
     char hdr_buf[512];
     const char *base_hdrs = extra_headers ? extra_headers : "Cache-Control: no-store\r\n";
-    snprintf(hdr_buf, sizeof(hdr_buf), "%s%s", base_hdrs, kFrameHeaders);
+    char parent[300];
+    bool embedded = !is_direct_req && tr_host_workspace_parent(host, req, parent, sizeof(parent));
+    if (embedded) {
+        snprintf(hdr_buf, sizeof(hdr_buf), "%sContent-Security-Policy: frame-ancestors %s\r\n",
+                 base_hdrs, parent);
+    } else {
+        snprintf(hdr_buf, sizeof(hdr_buf), "%s%s", base_hdrs, kFrameHeaders);
+    }
 
     char idx_path[PATH_MAX];
     snprintf(idx_path, sizeof(idx_path), "%s/index.html", host->web_dir);

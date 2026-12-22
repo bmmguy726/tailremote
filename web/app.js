@@ -51,7 +51,13 @@ const DEFAULTS = {
   hdr: false,
 };
 
-startViewer();
+const workspaceParent = new URLSearchParams(location.search).get('workspaceParent');
+if (window.top === window && location.pathname === '/' && location.protocol === 'https:' &&
+    location.port === '7443' && location.hostname.endsWith('.ts.net')) {
+  location.replace('/workspace.html');
+} else {
+  startViewer();
+}
 
 function startViewer() {
   initLanguage();
@@ -159,6 +165,35 @@ function startViewer() {
     $('displayMismatchDot').hidden = !mismatch;
     setLabel('qualityButton', prefs.dataSaver ? t('panel.dataSaver') : t('panel.auto'));
     $('qualityButton').title = t('toolbar.streamTitle');
+  }
+
+  function displayPath(id) {
+    const path = '/display/' + encodeURIComponent(id);
+    return workspaceParent ? path + '?workspaceParent=' + encodeURIComponent(workspaceParent) : path;
+  }
+
+  if (workspaceParent && window.parent !== window) {
+    window.addEventListener('message', async event => {
+      if (event.origin !== workspaceParent || event.source !== window.parent ||
+          event.data?.type !== 'workspace-stop') return;
+      beginSelection();
+      session?.setSuppressAutoReconnect(true);
+      let image = null;
+      if (video.videoWidth && video.videoHeight) {
+        try {
+          const canvas = document.createElement('canvas');
+          const scale = Math.min(1, 960 / Math.max(video.videoWidth, video.videoHeight));
+          canvas.width = Math.max(1, Math.round(video.videoWidth * scale));
+          canvas.height = Math.max(1, Math.round(video.videoHeight * scale));
+          canvas.getContext('2d').drawImage(video, 0, 0, canvas.width, canvas.height);
+          image = canvas;
+        } catch {}
+      }
+      const stopped = session?.stopSession();
+      const blob = image ? await new Promise(resolve => image.toBlob(resolve, 'image/jpeg', 0.8)) : null;
+      await Promise.race([Promise.resolve(stopped), new Promise(resolve => setTimeout(resolve, 800))]);
+      window.parent.postMessage({ type: 'workspace-stopped', blob }, workspaceParent);
+    });
   }
 
   function restoreStageFocus(expectedEl) {
@@ -349,7 +384,7 @@ function startViewer() {
         return;
       }
       if (fellBackFromRoute) {
-        history.replaceState(null, '', '/display/' + encodeURIComponent(next.id));
+        history.replaceState(null, '', displayPath(next.id));
       }
       await selectDisplay(next, false, generation);
     } catch (error) {
@@ -415,9 +450,9 @@ function startViewer() {
     const hostCodecs = Array.isArray(host.codecs) ? host.codecs : [];
     if (prefs.codec !== 'auto' && !hostCodecs.includes(prefs.codec)) prefs.codec = 'auto';
     localStorage.setItem('tailremote.lastDisplay', display.id);
-    const path = '/display/' + encodeURIComponent(display.id);
+    const path = displayPath(display.id);
     if (push) history.pushState(null, '', path);
-    else if (location.pathname !== path) history.replaceState(null, '', path);
+    else if (location.pathname + location.search !== path) history.replaceState(null, '', path);
     document.title =
       host.displays.length > 1
         ? host.name + ' · ' + display.name + ' · TailRemote'
@@ -488,7 +523,7 @@ function startViewer() {
         } else {
           const fallback = status.displays.find((d) => d.primary) || status.displays[0];
           if (fallback) {
-            history.replaceState(null, '', '/display/' + encodeURIComponent(fallback.id));
+            history.replaceState(null, '', displayPath(fallback.id));
             await selectDisplay(fallback, false, beginSelection(), false);
           } else {
             panels?.closePanel();

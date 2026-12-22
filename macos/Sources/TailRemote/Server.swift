@@ -109,6 +109,7 @@ actor HostHTTPServer {
     private let localKeyURL: URL?
     private var persistedLocalKey = false
     private var remoteOrigin: String?
+    private var workspaceOrigins = Set<String>()
     private var remoteAvailable = false
 
     /// Thread-safe lazily-cached 180×180 PNG rendered once from `TailRemote.icns` in the app bundle.
@@ -174,8 +175,10 @@ actor HostHTTPServer {
         self.localKeyURL = localKeyURL
     }
 
-    func setRemoteURL(_ url: URL?) {
+    func setRemoteURL(_ url: URL?, peers: [TSAccess.Node] = []) {
         remoteOrigin = url?.absoluteString
+        workspaceOrigins = Set(peers.compactMap { $0.url?.absoluteString })
+        if let remoteOrigin { workspaceOrigins.insert(remoteOrigin) }
         remoteAvailable = url != nil
     }
 
@@ -671,6 +674,8 @@ actor HostHTTPServer {
         let file = String(path.dropFirst())
         guard !file.contains("/") else { return nil }
         switch (file as NSString).pathExtension {
+        case "html" where file == "workspace.html" || file == "workspace-peer.html":
+            return (file, "text/html; charset=utf-8")
         case "js": return (file, "text/javascript")
         case "css": return (file, "text/css")
         case "svg": return (file, "image/svg+xml")
@@ -746,6 +751,23 @@ actor HostHTTPServer {
         guard let resource = Self.staticResource(for: request.path) else {
             return .error("Not found.", status: 404)
         }
+        let parent = request.query["workspaceParent"]
+        let mayEmbed = !local && !direct &&
+            (request.path.hasPrefix("/display/") || request.path == "/workspace-peer.html") &&
+            parent.map { workspaceOrigins.contains($0) } == true
+        if request.path == "/workspace-peer.html" && !mayEmbed {
+            return .error("Tailnet workspace origin required", status: 403)
+        }
+        func webResponse(_ body: Data) -> HostResponse {
+            if mayEmbed, let parent {
+                return HostResponse(status: 200, headers: [
+                    "content-type": resource.mime, "cache-control": "no-store",
+                    "x-content-type-options": "nosniff",
+                    "content-security-policy": "frame-ancestors \(parent)"
+                ], body: body)
+            }
+            return HostResponse(status: 200, type: resource.mime, body: body)
+        }
         let url = webRoot.appendingPathComponent(resource.file)
         if let body = try? await HTTPFileIO.run({ try Data(contentsOf: url) }) {
             if resource.file == "index.html", request.method == "GET", inlineStatus,
@@ -761,9 +783,9 @@ actor HostHTTPServer {
                )),
                statusResp.status == 200,
                let inlined = Self.inlineStatusHTML(body, statusJSON: statusResp.body) {
-                return HostResponse(status: 200, type: resource.mime, body: inlined, extraHeaders: ["Cache-Control": "no-store"])
+                return webResponse(inlined)
             }
-            return HostResponse(status: 200, type: resource.mime, body: body)
+            return webResponse(body)
         }
         if resource.file == "icon-180.png", let png = appleTouchIconProvider?() ?? Self.cachedAppleTouchIconPNG {
             return HostResponse(status: 200, type: "image/png", body: png, extraHeaders: [

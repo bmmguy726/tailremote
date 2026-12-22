@@ -308,6 +308,10 @@ final class HostController {
             "lan": localLANs.map(\.dictionary)
         ]
         if !req.direct {
+            status["workspacePeers"] = (access?.peers ?? []).filter { peer in
+                peer.Online && ["linux", "windows", "macos"].contains(peer.OS.lowercased()) &&
+                    (req.clientIP.map { ip in peer.TailscaleIPs?.contains(ip) == true } != true)
+            }.compactMap { $0.url?.absoluteString }
             let wakeable = wakeablePeersPayload(localLANs: localLANs)
             if !wakeable.isEmpty { status["wakeablePeers"] = wakeable }
         }

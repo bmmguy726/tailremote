@@ -235,7 +235,7 @@ export function initSession({
     session.pc.close();
     if (session.id) {
       const path = '/api/sessions/' + encodeURIComponent(session.id);
-      fetch(path, { method: 'DELETE', keepalive: pageExit }).catch(() => {});
+      return fetch(path, { method: 'DELETE', keepalive: pageExit }).catch(() => {});
     }
   }
 
@@ -245,11 +245,12 @@ export function initSession({
     clearFirstFrameWatchdog(current, true);
     ++version;
     clearTimeout(connectOverlayTimer);
-    retire(current);
+    const retired = retire(current);
     current = null;
     resetRemoteCursor();
     video.srcObject = null;
     $('sound').disabled = true;
+    return retired;
   };
 
   const retireOnPageHide = () => {

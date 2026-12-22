@@ -6,6 +6,7 @@
 
 #include <arpa/inet.h>
 #include <stdio.h>
+#include <limits.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -59,6 +60,23 @@ static void handle_display_preview(tailhttp_conn_t *conn, const tailhttp_req_t *
                             "Cache-Control: no-store\r\nCross-Origin-Resource-Policy: same-origin\r\n");
     }
     free(png);
+}
+
+bool tr_host_workspace_parent(tr_host_t *host, const tailhttp_req_t *req, char *out, size_t cap) {
+    if (strncmp(req->path, "/display/", 9) != 0 && strcmp(req->path, "/workspace-peer.html") != 0)
+        return false;
+    if (!tailhttp_query_param(req, "workspaceParent", out, cap)) return false;
+    bool allowed = false;
+    pthread_mutex_lock(&host->mu);
+    if (host->ts.url[0] && strcmp(out, host->ts.url) == 0) allowed = true;
+    for (size_t i = 0; !allowed && i < host->ts.peer_count; ++i) {
+        const tr_ts_peer_t *peer = &host->ts.peers[i];
+        char candidate[300];
+        snprintf(candidate, sizeof(candidate), "https://%s:7443", peer->dns);
+        if (peer->dns[0] && strcmp(out, candidate) == 0) allowed = true;
+    }
+    pthread_mutex_unlock(&host->mu);
+    return allowed;
 }
 
 static bool is_loopback_ip(const char *ip) {
@@ -644,6 +662,18 @@ static void host_handle_request(tr_host_t *host, tailhttp_conn_t *conn,
         return;
     }
 
+    if (strcmp(req->path, "/workspace-peer.html") == 0) {
+        char parent[300], headers[400], file[PATH_MAX];
+        if (is_direct_req || local || !tr_host_workspace_parent(host, req, parent, sizeof(parent))) {
+            tailhttp_send_error(conn, 403, "Tailnet workspace origin required", NULL, false);
+            return;
+        }
+        snprintf(headers, sizeof(headers), "Cache-Control: no-store\r\nContent-Security-Policy: frame-ancestors %s\r\n", parent);
+        snprintf(file, sizeof(file), "%s/workspace-peer.html", host->web_dir);
+        if (tailhttp_send_file(conn, file, "text/html; charset=utf-8", headers) != 0)
+            tailhttp_send_error(conn, 404, "Workspace unavailable", NULL, false);
+        return;
+    }
     tailhttp_serve_static(conn, host->web_dir, req->path);
 }
 

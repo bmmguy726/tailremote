@@ -276,7 +276,7 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, HostState& state) {
         }
         reply(res, doc);
     });
-    auto buildStatusDoc = [&, isDirect](const Req& r) {
+    auto buildStatusDoc = [&, isDirect, ownerOf](const Req& r) {
         auto doc = MutJsonDoc::object();
         auto payload = doc.root();
         const bool hostLocal = !isDirect && local(r);
@@ -288,10 +288,22 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, HostState& state) {
                .set("url", net.authority.empty() ? std::string() : "https://" + net.authority)
                .set("screenRecording", !outputs.empty())
                .set("accessibility", true);
+        if (!isDirect) {
+            auto peers = payload.addArr("workspacePeers");
+            const auto caller = ownerOf(r);
+            for (const auto& peer : net.peers) {
+                if (peer.online && !peer.dns.empty() &&
+                    std::find(peer.ips.begin(), peer.ips.end(), caller) == peer.ips.end() &&
+                    (peer.os == "linux" || peer.os == "windows" || peer.os == "macOS" || peer.os == "macos"))
+                    peers.push("https://" + peer.dns + ":7443");
+            }
+        }
         auto codecs = payload.addArr("codecs");
         if (rtc.hevcSupported()) codecs.push("H265");
         codecs.push("H264");
-        payload.set("sameDevice", hostLocal && !test)
+        const auto caller = ownerOf(r);
+        const bool ownTailnet = !isDirect && std::find(net.selfIps.begin(), net.selfIps.end(), caller) != net.selfIps.end();
+        payload.set("sameDevice", (hostLocal || ownTailnet) && !test)
                .set("localSettings", hostLocal);
         auto screens = payload.addArr("displays");
         for (auto& d : outputs) {
@@ -728,7 +740,25 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, HostState& state) {
         res.set_content(std::move(png), "image/png");
         res.set_header("Cache-Control", "public, max-age=86400");
     });
-    auto serveIndexHtml = [&, web, isDirect, buildStatusDoc](const Req& r, Res& res) {
+    auto allowWorkspaceFrame = [&, isDirect](const Req& r, Res& res) {
+        if (isDirect || local(r) || !r.has_param("workspaceParent")) return false;
+        const auto parent = r.get_param_value("workspaceParent");
+        bool allowed = false;
+        {
+            std::lock_guard lock(mutex);
+            allowed = !net.authority.empty() && parent == "https://" + net.authority;
+            for (const auto& peer : net.peers)
+                if (!peer.dns.empty() && parent == "https://" + peer.dns + ":7443") allowed = true;
+        }
+        if (allowed) res.set_header("Content-Security-Policy", "frame-ancestors " + parent);
+        return allowed;
+    };
+    srv.Get("/workspace-peer.html", [web, allowWorkspaceFrame](const Req& r, Res& res) {
+        if (!allowWorkspaceFrame(r, res)) return replyError(res, "Tailnet workspace origin required", 403);
+        if (!res.file(fs::join(web, L"workspace-peer.html"), "text/html; charset=utf-8")) res.status = 404;
+    });
+    auto serveIndexHtml = [&, web, isDirect, buildStatusDoc, allowWorkspaceFrame](const Req& r, Res& res) {
+        if (r.path.starts_with("/display/")) allowWorkspaceFrame(r, res);
         bool allowInline = !isDirect;
         if (isDirect) {
             std::string tok;

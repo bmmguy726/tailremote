@@ -156,6 +156,7 @@ int tr_host_start_http(tr_host_t *host);
 void tr_host_write_display_json(tr_jb_t *jb, const tr_display_t *d);
 void tr_host_handle_status(tr_host_t *host, tailhttp_conn_t *conn,
                            const tailhttp_req_t *req, bool is_direct_req);
+bool tr_host_workspace_parent(tr_host_t *host, const tailhttp_req_t *req, char *out, size_t cap);
 void tr_host_handle_index_html(tr_host_t *host, tailhttp_conn_t *conn, const tailhttp_req_t *req,
                                bool is_direct_req, bool inline_status, const char *extra_headers);
 void tr_host_handle_device(tr_host_t *host, tailhttp_conn_t *conn,
