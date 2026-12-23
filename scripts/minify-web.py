@@ -11,6 +11,7 @@ preserving descendant-combinator whitespace before ':'.
 from __future__ import annotations
 
 import hashlib
+from html.parser import HTMLParser
 import json
 import os
 import re
@@ -408,6 +409,10 @@ def _check_web_dir(web_dir: str) -> int:
                 assert os.path.isfile(os.path.join(export_dir, f"{lang}.json")), (
                     f"Missing exported i18n pack: {lang}.json"
                 )
+        for entry in _script_entries(web_dir):
+            assert os.path.isfile(os.path.join(full_dir, entry)), (
+                f"Staged HTML script entry missing after bundle: {entry!r}"
+            )
         full_index = os.path.join(full_dir, "index.html")
         if os.path.isfile(full_index):
             html_out = open(full_index, "r", encoding="utf-8").read()
@@ -451,7 +456,30 @@ def _esbuild_minify(esbuild: str, path: str, ext: str) -> bytes | None:
     return res.stdout
 
 
-def _esbuild_bundle_app(esbuild: str, app_js: str) -> bytes | None:
+class _EntryScripts(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.entries: set[str] = set()
+
+    def handle_starttag(self, tag, attrs):
+        if tag != "script":
+            return
+        src = dict(attrs).get("src") or ""
+        name = src.removeprefix("/")
+        if name.endswith(".js") and "/" not in name:
+            self.entries.add(name)
+
+
+def _script_entries(web_dir: str) -> set[str]:
+    entries = _EntryScripts()
+    for name in os.listdir(web_dir):
+        if name.endswith(".html"):
+            with open(os.path.join(web_dir, name), encoding="utf-8") as html:
+                entries.feed(html.read())
+    return entries.entries
+
+
+def _esbuild_bundle_entry(esbuild: str, app_js: str) -> bytes | None:
     cmd = [
         esbuild,
         app_js,
@@ -547,19 +575,28 @@ def _minify_dir(web_dir: str, use_esbuild: bool = True, export_i18n_dir: str | N
 
     bundled_js = False
     removed_js: set[str] = set()
-    app_js = os.path.join(web_dir, "app.js")
-    if esbuild and os.path.isfile(app_js):
-        bundle_bytes = _esbuild_bundle_app(esbuild, app_js)
-        if bundle_bytes is not None:
-            with open(app_js, "wb") as f:
-                f.write(bundle_bytes)
-            if node:
-                res = subprocess.run([node, "--check", app_js], capture_output=True, text=True)
-                if res.returncode != 0:
-                    print(f"JS syntax check failed after bundle: {app_js}\n{res.stderr}", file=sys.stderr)
-                    return 1
+    entries = _script_entries(web_dir)
+    if os.path.isfile(os.path.join(web_dir, "app.js")):
+        entries.add("app.js")
+    if esbuild and entries:
+        bundles = {}
+        for name in sorted(entries):
+            result = _esbuild_bundle_entry(esbuild, os.path.join(web_dir, name))
+            if result is None:
+                break
+            bundles[name] = result
+        if len(bundles) == len(entries):
+            for name, bundle in bundles.items():
+                path = os.path.join(web_dir, name)
+                with open(path, "wb") as f:
+                    f.write(bundle)
+                if node:
+                    res = subprocess.run([node, "--check", path], capture_output=True, text=True)
+                    if res.returncode != 0:
+                        print(f"JS syntax check failed after bundle: {path}\n{res.stderr}", file=sys.stderr)
+                        return 1
             for name in os.listdir(web_dir):
-                if name.endswith(".js") and name != "app.js":
+                if name.endswith(".js") and name not in entries:
                     os.remove(os.path.join(web_dir, name))
                     removed_js.add(name)
             bundled_js = True

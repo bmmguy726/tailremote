@@ -43,7 +43,7 @@ function addDevice(url) {
   const bridge = document.createElement('iframe');
   bridge.title = 'Device preview';
   bridge.sandbox = 'allow-scripts allow-same-origin';
-  const device = { origin: address, button, image, label, bridge, display: null, ready: false, photo: null };
+  const device = { origin: address, button, image, label, bridge, display: null, ready: false, photo: null, lastStatusAt: 0 };
   devices.set(address, device);
   button.addEventListener('click', () => select(device));
   bridge.src = peerURL(device, '/workspace-peer.html');
@@ -60,6 +60,10 @@ function rememberPhoto(device, blob) {
 
 function refresh(device) {
   if (device === active || device === desired || !device.bridge.contentWindow) return;
+  if (Date.now() - device.lastStatusAt > 90000) {
+    device.bridge.src = peerURL(device, '/workspace-peer.html');
+    return;
+  }
   device.bridge.contentWindow.postMessage({ type: 'workspace-refresh' }, device.origin);
 }
 
@@ -131,6 +135,7 @@ window.addEventListener('message', event => {
   if (device.bridge.contentWindow !== event.source) return;
   if (event.data.type === 'workspace-status') {
     const wasReady = device.ready;
+    device.lastStatusAt = Date.now();
     device.ready = !!event.data.ready && typeof event.data.display === 'string';
     device.display = event.data.display;
     device.button.hidden = !!event.data.sameDevice;
@@ -141,6 +146,7 @@ window.addEventListener('message', event => {
   } else if (event.data.type === 'workspace-photo') {
     if (device !== active) rememberPhoto(device, event.data.blob);
   } else if (event.data.type === 'workspace-unavailable') {
+    device.lastStatusAt = Date.now();
     device.ready = false;
     device.button.disabled = true;
   }
